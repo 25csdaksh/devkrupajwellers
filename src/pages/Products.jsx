@@ -26,28 +26,58 @@ const Products = () => {
   }, [location.search]);
 
   useEffect(() => {
+    let cancelled = false;
+    const CACHE_KEY = 'devkrupa_products_cache_v1';
+
     const fetchProducts = async () => {
       try {
-        const querySnapshot = await getDocs(collection(db, 'products'));
+        const cachedRaw = sessionStorage.getItem(CACHE_KEY);
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw);
+          if (cached?.data?.length > 0 && Date.now() - cached.ts < 5 * 60 * 1000) {
+            if (!cancelled) {
+              setProducts(cached.data);
+              setLoading(false);
+            }
+            return;
+          }
+        }
+      } catch {
+        // Ignore sessionStorage errors
+      }
+
+      try {
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('Firestore request timed out')), 3500)
+        );
+        const querySnapshot = await Promise.race([
+          getDocs(collection(db, 'products')),
+          timeoutPromise,
+        ]);
         const productList = querySnapshot.docs.map(doc => ({
           id: doc.id,
           ...doc.data()
         }));
         
         if (productList.length > 0) {
-          setProducts(productList);
+          try {
+            sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), data: productList }));
+          } catch {
+            // Ignore quota errors
+          }
+          if (!cancelled) setProducts(productList);
         } else {
           throw new Error("No products in DB, using fallback");
         }
-      } catch (error) {
-        console.log("Firebase not configured or empty, using dummy data");
-        setProducts(fallbackProducts);
+      } catch {
+        if (!cancelled) setProducts(fallbackProducts);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
     fetchProducts();
+    return () => { cancelled = true; };
   }, []);
 
   const filteredProducts = activeCategory === 'All' 

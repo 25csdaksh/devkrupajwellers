@@ -1,9 +1,16 @@
 import { useState, useEffect } from 'react';
+import { Capacitor } from '@capacitor/core';
 
 const WelcomeDoors = () => {
-  const [status, setStatus] = useState('active'); // 'active', 'opening', 'closed'
+  const [status, setStatus] = useState(() =>
+    Capacitor.isNativePlatform() ? 'closed' : 'active'
+  ); // 'active', 'opening', 'closed'
 
   useEffect(() => {
+    if (Capacitor.isNativePlatform()) {
+      return;
+    }
+
     // Check if user already saw the door animation in this browser session
     const hasSeen = sessionStorage.getItem('devkrupa_welcome_seen');
     if (hasSeen === 'true') {

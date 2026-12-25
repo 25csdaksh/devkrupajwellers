@@ -1,11 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Star, Shield, Gem, Loader2 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
-import { db } from '../firebase/firebaseConfig';
-import { collection, getDocs, limit, query } from 'firebase/firestore';
-import { fallbackProducts } from '../firebase/productsData';
 
 import heroImage from '../assets/hero_necklace_v2.jpg';
 import ringImage from '../assets/ring_product.png';
@@ -18,6 +15,10 @@ import slide5 from '../assets/slide_5.jpg';
 import specialityImage from '../assets/our_speciality.jpg';
 import customizeNecklace from '../assets/customize_necklace.png';
 import customizeVideo from '../assets/customize_video.mp4';
+
+const TRENDING_CACHE_KEY = 'devkrupa_trending_cache_v1';
+const TRENDING_CACHE_TTL_MS = 5 * 60 * 1000;
+const FIRESTORE_TIMEOUT_MS = 3500;
 import DiwaliHomeBanner from '../components/diwali/DiwaliHomeBanner';
 
 const Home = () => {
@@ -56,6 +57,8 @@ const Home = () => {
   const [loading, setLoading] = useState(true);
   const [currentSlide, setCurrentSlide] = useState(0);
   const [activeFeature, setActiveFeature] = useState(0);
+  const [shouldLoadVideo, setShouldLoadVideo] = useState(false);
+  const videoContainerRef = useRef(null);
 
   const features = [
     {
@@ -98,24 +101,84 @@ const Home = () => {
   };
 
   useEffect(() => {
+    const el = videoContainerRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setShouldLoadVideo(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setShouldLoadVideo(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '250px' }
+    );
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadFallback = async () => {
+      const { fallbackProducts } = await import('../firebase/productsData');
+      return fallbackProducts.slice(0, 4);
+    };
+
     const fetchTrending = async () => {
       try {
-        const q = query(collection(db, 'products'), limit(4));
-        const querySnapshot = await getDocs(q);
-        const list = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        if (list.length > 0) {
-          setTrendingProducts(list);
-        } else {
-          setTrendingProducts(fallbackProducts.slice(0, 4));
+        const cachedRaw = sessionStorage.getItem(TRENDING_CACHE_KEY);
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw);
+          if (cached?.data?.length > 0 && Date.now() - cached.ts < TRENDING_CACHE_TTL_MS) {
+            if (!cancelled) {
+              setTrendingProducts(cached.data);
+              setLoading(false);
+            }
+            return;
+          }
         }
-      } catch (e) {
-        console.log("Using fallback products for trending section");
-        setTrendingProducts(fallbackProducts.slice(0, 4));
+      } catch {
+        // Ignore sessionStorage errors
+      }
+
+      try {
+        const [{ db }, { collection, getDocs, limit, query }] = await Promise.all([
+          import('../firebase/firebaseConfig'),
+          import('firebase/firestore'),
+        ]);
+        const q = query(collection(db, 'products'), limit(4));
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('Firestore request timed out')), FIRESTORE_TIMEOUT_MS)
+        );
+        const querySnapshot = await Promise.race([getDocs(q), timeoutPromise]);
+        const list = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+
+        if (list.length > 0) {
+          try {
+            sessionStorage.setItem(TRENDING_CACHE_KEY, JSON.stringify({ ts: Date.now(), data: list }));
+          } catch {
+            // Ignore quota errors
+          }
+          if (!cancelled) setTrendingProducts(list);
+        } else {
+          const fallback = await loadFallback();
+          if (!cancelled) setTrendingProducts(fallback);
+        }
+      } catch {
+        const fallback = await loadFallback();
+        if (!cancelled) setTrendingProducts(fallback);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
+
     fetchTrending();
+    return () => { cancelled = true; };
   }, []);
 
   return (
@@ -136,6 +199,8 @@ const Home = () => {
           <img 
             src={heroImage} 
             alt="Luxury Diamond Necklace" 
+            fetchPriority="high"
+            decoding="async"
             className="w-full h-full object-cover object-bottom md:object-bottom scale-105 animate-[subtle-zoom_20s_infinite_alternate] pointer-events-none"
           />
         </div>
@@ -265,6 +330,8 @@ const Home = () => {
                   <img 
                     src={heroImage} 
                     alt="Our Legacy" 
+                    loading="lazy"
+                    decoding="async"
                     className="w-full h-full object-cover opacity-80 transition-transform duration-700 hover:scale-105 pointer-events-none"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-dominant via-transparent to-transparent"></div>
@@ -311,11 +378,15 @@ const Home = () => {
                   <img 
                     src={specialityImage} 
                     alt={t('specialityTitle')} 
+                    loading="lazy"
+                    decoding="async"
                     className="absolute inset-0 w-full h-full object-cover opacity-15 blur-xl pointer-events-none scale-105"
                   />
                   <img 
                     src={specialityImage} 
                     alt={t('specialityTitle')} 
+                    loading="lazy"
+                    decoding="async"
                     className="max-w-full max-h-full object-contain relative z-10 rounded-sm shadow-2xl transition-transform duration-700 hover:scale-105"
                   />
                 </div>
@@ -372,6 +443,8 @@ const Home = () => {
                     <img 
                       src={product.imageUrl || product.image} 
                       alt={product.name} 
+                      loading="lazy"
+                      decoding="async"
                       className="w-full h-full object-cover transition-transform duration-750 group-hover:scale-[1.03]"
                     />
                     <div className="absolute inset-0 bg-gradient-to-b from-transparent to-dominant/40 opacity-70 group-hover:opacity-20 transition-opacity"></div>
@@ -431,6 +504,8 @@ const Home = () => {
                   <img
                     src={slide.image}
                     alt=""
+                    loading="lazy"
+                    decoding="async"
                     className="absolute inset-0 w-full h-full object-cover blur-md md:blur-2xl opacity-15 scale-105 pointer-events-none"
                   />
                   
@@ -439,6 +514,8 @@ const Home = () => {
                     <img
                       src={slide.image}
                       alt={slide.title}
+                      loading="lazy"
+                      decoding="async"
                       className="h-1/2 md:h-3/4 w-auto object-contain rounded-sm shadow-2xl border border-white/5"
                     />
                   </div>
@@ -498,23 +575,36 @@ const Home = () => {
           <div className="flex flex-col lg:flex-row items-center gap-16">
             
             {/* Image Showcase - Diamond Necklace */}
-            <div className="w-full lg:w-1/2">
+            <div className="w-full lg:w-1/2" ref={videoContainerRef}>
               <div className="royal-frame">
                 <div className="royal-frame-inner aspect-square md:aspect-[4/3] lg:aspect-square flex items-center justify-center p-6 bg-dominant">
                   <img 
                     src={customizeNecklace} 
                     alt={t('customizeCollectionSection')} 
+                    loading="lazy"
+                    decoding="async"
                     className="absolute inset-0 w-full h-full object-cover opacity-15 blur-xl pointer-events-none scale-105"
                   />
-                  <video 
-                    src={customizeVideo}
-                    poster={customizeNecklace}
-                    autoPlay
-                    loop
-                    muted
-                    playsInline
-                    className="max-w-full max-h-full object-contain relative z-10 rounded-sm shadow-2xl transition-transform duration-700 hover:scale-105"
-                  />
+                  {shouldLoadVideo ? (
+                    <video 
+                      src={customizeVideo}
+                      poster={customizeNecklace}
+                      preload="metadata"
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      className="max-w-full max-h-full object-contain relative z-10 rounded-sm shadow-2xl transition-transform duration-700 hover:scale-105"
+                    />
+                  ) : (
+                    <img
+                      src={customizeNecklace}
+                      alt={t('customizeCollectionSection')}
+                      loading="lazy"
+                      decoding="async"
+                      className="max-w-full max-h-full object-contain relative z-10 rounded-sm shadow-2xl"
+                    />
+                  )}
                 </div>
               </div>
             </div>
@@ -548,7 +638,7 @@ const Home = () => {
       {/* Categories Banner */}
       <section className="relative py-36 bg-secondary/30 overflow-hidden border-t border-white/5">
         <div className="absolute top-0 right-0 w-1/2 h-full opacity-20 pointer-events-none">
-          <img src={bridalBannerImage} alt="Bridal Collection Background" className="w-full h-full object-cover mix-blend-overlay scale-105" />
+          <img src={bridalBannerImage} alt="Bridal Collection Background" loading="lazy" decoding="async" className="w-full h-full object-cover mix-blend-overlay scale-105" />
         </div>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10 flex justify-start">
           <div className="max-w-2xl p-8 md:p-12 bg-dominant/90 backdrop-blur-md border border-accent/20 relative rounded-sm shadow-2xl">

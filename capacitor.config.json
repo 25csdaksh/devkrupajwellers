@@ -1,0 +1,15 @@
+{
+  "appId": "com.devkrupajwellers.app",
+  "appName": "Devkrupa Jwellers",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#0b0114"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchAutoHide": true,
+      "backgroundColor": "#0b0114",
+      "showSpinner": false
+    }
+  }
+}

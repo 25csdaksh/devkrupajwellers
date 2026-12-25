@@ -17,28 +17,58 @@ const SilverCollection = () => {
   const categories = ['All', 'Silver Payal', 'Silver Kamarband', 'Pooja Items', 'Silver Bracelet', 'Silver Rings'];
 
   useEffect(() => {
+    let cancelled = false;
+    const CACHE_KEY = 'devkrupa_silver_cache_v1';
+
     const fetchProducts = async () => {
       try {
-        const querySnapshot = await getDocs(collection(db, 'silver_products'));
+        const cachedRaw = sessionStorage.getItem(CACHE_KEY);
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw);
+          if (cached?.data?.length > 0 && Date.now() - cached.ts < 5 * 60 * 1000) {
+            if (!cancelled) {
+              setProducts(cached.data);
+              setLoading(false);
+            }
+            return;
+          }
+        }
+      } catch {
+        // Ignore sessionStorage errors
+      }
+
+      try {
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('Firestore request timed out')), 3500)
+        );
+        const querySnapshot = await Promise.race([
+          getDocs(collection(db, 'silver_products')),
+          timeoutPromise,
+        ]);
         const productList = querySnapshot.docs.map(doc => ({
           id: doc.id,
           ...doc.data()
         }));
         
         if (productList.length > 0) {
-          setProducts(productList);
+          try {
+            sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), data: productList }));
+          } catch {
+            // Ignore quota errors
+          }
+          if (!cancelled) setProducts(productList);
         } else {
           throw new Error("No silver products in DB, using fallback");
         }
-      } catch (error) {
-        console.log("Firebase empty or not configured for silver, using fallback");
-        setProducts(silverProducts);
+      } catch {
+        if (!cancelled) setProducts(silverProducts);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
     fetchProducts();
+    return () => { cancelled = true; };
   }, []);
 
   const filteredProducts = activeCategory === 'All' 
