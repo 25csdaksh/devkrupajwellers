@@ -42,7 +42,16 @@ const UserSignup = () => {
       navigate(from, { replace: true });
     } catch (err) {
       console.error("User signup error:", err);
-      setError(err.message || 'Failed to create account. Please check your details.');
+      const code = err?.code || '';
+      if (code === 'auth/email-already-in-use') {
+        setError('An account with this email already exists. Please login instead.');
+      } else if (code === 'auth/weak-password') {
+        setError('Password is too weak. Please use at least 6 characters.');
+      } else if (code === 'auth/network-request-failed') {
+        setError('Network error. Please check your internet connection and try again.');
+      } else {
+        setError(err.message || 'Failed to create account. Please check your details.');
+      }
     } finally {
       setLoading(false);
     }

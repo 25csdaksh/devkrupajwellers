@@ -1,24 +1,30 @@
 import { createContext, useContext, useEffect, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  signOut,
+  updateProfile,
+} from 'firebase/auth';
+import { auth } from '../firebase/firebaseConfig';
 
 const AuthContext = createContext();
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api/auth';
-const AUTH_TIMEOUT_MS = 3500;
 const USER_CACHE_KEY = 'user_profile';
 
-const fetchWithTimeout = async (url, options = {}, timeoutMs = AUTH_TIMEOUT_MS) => {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...options, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
+const formatFirebaseUser = (fbUser) => {
+  if (!fbUser) return null;
+  return {
+    id: fbUser.uid,
+    displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'Valued Customer',
+    email: fbUser.email,
+    metadata: {
+      creationTime: fbUser.metadata?.creationTime || new Date().toISOString(),
+    },
+  };
 };
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(() => {
-    const token = localStorage.getItem('token');
-    if (!token) return null;
     try {
       const cached = localStorage.getItem(USER_CACHE_KEY);
       return cached ? JSON.parse(cached) : null;
@@ -26,144 +32,81 @@ export const AuthProvider = ({ children }) => {
       return null;
     }
   });
-  const [loading, setLoading] = useState(() => Boolean(localStorage.getItem('token')));
+  const [loading, setLoading] = useState(true);
 
-  // Revalidate user session in background without blocking initial UI render
   useEffect(() => {
-    const loadUser = async () => {
-      const token = localStorage.getItem('token');
-      if (!token) {
-        setLoading(false);
-        return;
-      }
-
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      const formatted = formatFirebaseUser(fbUser);
+      setUser(formatted);
       try {
-        const res = await fetchWithTimeout(`${API_URL}/me`, {
-          headers: {
-            'Authorization': `Bearer ${token}`
-          }
-        });
-
-        if (res.ok) {
-          const data = await res.json();
-          const profile = {
-            id: data._id,
-            displayName: data.name,
-            email: data.email,
-            metadata: { creationTime: data.createdAt }
-          };
-          setUser(profile);
-          localStorage.setItem(USER_CACHE_KEY, JSON.stringify(profile));
-        } else if (res.status === 401 || res.status === 403) {
-          localStorage.removeItem('token');
+        if (formatted) {
+          localStorage.setItem(USER_CACHE_KEY, JSON.stringify(formatted));
+        } else {
           localStorage.removeItem(USER_CACHE_KEY);
-          setUser(null);
         }
-      } catch (err) {
-        if (err?.name !== 'AbortError') {
-          console.error("Error loading user profile:", err);
-        }
-      } finally {
-        setLoading(false);
+      } catch {
+        // Ignore storage errors
       }
-    };
+      setLoading(false);
+    });
 
-    loadUser();
+    return () => unsubscribe();
   }, []);
 
-  // Sign Up
+  // Sign Up with Firebase Auth
   const signUp = async (email, password, displayName) => {
-    const res = await fetchWithTimeout(`${API_URL}/signup`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({ name: displayName, email, password })
-    }, 8000);
-
-    const data = await res.json();
-
-    if (!res.ok) {
-      throw new Error(data.message || 'Registration failed');
+    const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+    if (displayName && displayName.trim()) {
+      await updateProfile(credential.user, { displayName: displayName.trim() });
     }
-
-    const profile = {
-      id: data.user.id,
-      displayName: data.user.name,
-      email: data.user.email,
-      metadata: { creationTime: data.user.createdAt }
-    };
-    localStorage.setItem('token', data.token);
-    localStorage.setItem(USER_CACHE_KEY, JSON.stringify(profile));
-    setUser(profile);
-
-    return data;
+    const formatted = formatFirebaseUser({
+      ...credential.user,
+      displayName: displayName?.trim() || credential.user.displayName,
+    });
+    setUser(formatted);
+    try {
+      localStorage.setItem(USER_CACHE_KEY, JSON.stringify(formatted));
+    } catch {
+      // Ignore storage errors
+    }
+    return formatted;
   };
 
-  // Login
+  // Login with Firebase Auth
   const login = async (email, password) => {
-    const res = await fetchWithTimeout(`${API_URL}/login`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({ email, password })
-    }, 8000);
-
-    const data = await res.json();
-
-    if (!res.ok) {
-      throw new Error(data.message || 'Login failed');
+    const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
+    const formatted = formatFirebaseUser(credential.user);
+    setUser(formatted);
+    try {
+      localStorage.setItem(USER_CACHE_KEY, JSON.stringify(formatted));
+    } catch {
+      // Ignore storage errors
     }
-
-    const profile = {
-      id: data.user.id,
-      displayName: data.user.name,
-      email: data.user.email,
-      metadata: { creationTime: data.user.createdAt }
-    };
-    localStorage.setItem('token', data.token);
-    localStorage.setItem(USER_CACHE_KEY, JSON.stringify(profile));
-    setUser(profile);
-
-    return data;
+    return formatted;
   };
 
   // Logout
   const logout = async () => {
-    localStorage.removeItem('token');
+    await signOut(auth);
     localStorage.removeItem(USER_CACHE_KEY);
+    localStorage.removeItem('token');
     setUser(null);
   };
 
   // Update profile display name
   const updateUserProfile = async (displayName) => {
-    const token = localStorage.getItem('token');
-    if (!token) return;
-
-    const res = await fetchWithTimeout(`${API_URL}/me`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      },
-      body: JSON.stringify({ name: displayName })
-    }, 8000);
-
-    const data = await res.json();
-
-    if (!res.ok) {
-      throw new Error(data.message || 'Profile update failed');
+    if (!auth.currentUser) throw new Error('No authenticated user');
+    await updateProfile(auth.currentUser, { displayName: displayName.trim() });
+    const formatted = formatFirebaseUser({
+      ...auth.currentUser,
+      displayName: displayName.trim(),
+    });
+    setUser(formatted);
+    try {
+      localStorage.setItem(USER_CACHE_KEY, JSON.stringify(formatted));
+    } catch {
+      // Ignore storage errors
     }
-
-    const profile = {
-      id: data.id,
-      displayName: data.name,
-      email: data.email,
-      metadata: { creationTime: data.createdAt }
-    };
-    localStorage.setItem(USER_CACHE_KEY, JSON.stringify(profile));
-    setUser(profile);
   };
 
   return (

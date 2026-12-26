@@ -29,7 +29,16 @@ const UserLogin = () => {
       navigate(from, { replace: true });
     } catch (err) {
       console.error("User login error:", err);
-      setError('Invalid email or password. Please verify your details.');
+      const code = err?.code || '';
+      if (code === 'auth/network-request-failed') {
+        setError('Network error. Please check your internet connection and try again.');
+      } else if (code === 'auth/too-many-requests') {
+        setError('Too many failed attempts. Please wait a moment and try again.');
+      } else if (code === 'auth/invalid-email') {
+        setError('Please enter a valid email address.');
+      } else {
+        setError('Invalid email or password. Please verify your details.');
+      }
     } finally {
       setLoading(false);
     }
